@@ -1,0 +1,16 @@
+{% extends 'base.html' %}{% block content %}
+<h2 class="page-title mb-3">المشتريات وإدخال البضاعة</h2>
+<div class="alert alert-info">سجّل كل بضاعة تشتريها من المورد. الكمية ستدخل تلقائيًا إلى مخزون Admin، وبعدها تقدر تبيع منها أو توزّع عهدة على الفريق.</div>
+<div class="card p-3 mb-4"><h5>تسجيل عملية شراء جديدة</h5>
+<form method="post" class="row g-2">
+<div class="col-md-3"><input class="form-control" name="supplier" placeholder="اسم المورد" required></div>
+<div class="col-md-3"><select class="form-select" name="product_id" required><option value="">اختر المنتج</option>{% for p in products %}<option value="{{p.id}}">{{p.name}} — تكلفة حالية {{money(p.cost)}}</option>{% endfor %}</select></div>
+<div class="col-md-2"><input class="form-control" type="number" min="1" name="quantity" placeholder="الكمية المشتراة" required></div>
+<div class="col-md-2"><input class="form-control" type="number" min="0" step=".01" name="unit_cost" placeholder="سعر شراء القطعة" required></div>
+<div class="col-md-2"><button class="btn btn-primary w-100">تسجيل الشراء</button></div>
+<div class="col-12"><input class="form-control" name="notes" placeholder="ملاحظات أو رقم فاتورة المورد"></div>
+</form></div>
+<div class="card p-3"><h5>سجل المشتريات</h5><div class="table-responsive"><table class="table"><thead><tr><th>المورد</th><th>المنتج</th><th>الكمية</th><th>سعر القطعة</th><th>الإجمالي</th><th>التاريخ</th></tr></thead><tbody>
+{% for p in purchases %}<tr><td>{{p.supplier}}</td><td>{{p.product}}</td><td>{{p.quantity}}</td><td>{{money(p.unit_cost)}}</td><td class="fw-bold">{{money(p.total)}}</td><td>{{p.created_at[:16].replace('T',' ')}}</td></tr>{% else %}<tr><td colspan="6">لا توجد مشتريات مسجلة بعد.</td></tr>{% endfor %}
+</tbody></table></div></div>
+{% endblock %}
