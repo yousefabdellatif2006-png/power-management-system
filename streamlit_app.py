@@ -7,11 +7,27 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 st.set_page_config(page_title="POWER Management System", page_icon="⚡", layout="wide")
 
-# دعم الاتجاه من اليمين لليسار (RTL)
+# تنسيق RTL وتكبير خط القائمة الجانبية والعناصر
 st.markdown("""
 <style>
     .stApp { direction: rtl; text-align: right; }
-    section[data-testid="stSidebar"] { direction: rtl; text-align: right; }
+    section[data-testid="stSidebar"] {
+        direction: rtl;
+        text-align: right;
+        min-width: 300px !important;
+        max-width: 340px !important;
+    }
+    section[data-testid="stSidebar"] .stRadio label p {
+        font-size: 20px !important;
+        font-weight: 700 !important;
+        padding: 6px 0 !important;
+    }
+    section[data-testid="stSidebar"] h1 {
+        font-size: 26px !important;
+    }
+    section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] button {
+        font-size: 18px !important;
+    }
     .stDataFrame, .stTable { direction: rtl; }
 </style>
 """, unsafe_allow_html=True)
@@ -124,7 +140,7 @@ with st.sidebar:
     ]
     if is_manager:
         pages.insert(3, "🚚 المشتريات")
-        pages.extend(["👥 الفريق", "🛡️ سجل التدقيق"])
+        pages.extend(["👥 الفريق", "🛡️ سجل التدقيق", "⚠️ تصفير البيانات"])
     pages.append("🔑 تغيير كلمة المرور")
 
     choice = st.radio("القائمة الرئيسية", pages)
@@ -466,7 +482,38 @@ elif choice == "🛡️ سجل التدقيق" and is_manager:
     rows = conn.execute("SELECT a.created_at AS التوقيت, u.name AS المستخدم, a.action AS العملية, a.details AS التفاصيل FROM audit a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 200").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 10. تغيير كلمة المرور ----------------
+# ---------------- 10. تصفير البيانات (مدير فقط) ----------------
+elif choice == "⚠️ تصفير البيانات" and is_manager:
+    st.header("⚠️ تصفير بيانات النظام")
+    st.warning("تنبيه: هذه العملية تمسح البيانات نهائياً ولا يمكن التراجع عنها.")
+
+    delete_products = st.checkbox("مسح المنتجات والعملاء أيضاً (تصفير شامل من الصفر)")
+    confirm_text = st.text_input("للتأكيد، اكتب كلمة: تصفير")
+
+    if st.button("🗑️ تنفيذ التصفير الآن", type="primary"):
+        if confirm_text.strip() != "تصفير":
+            st.error("اكتب كلمة (تصفير) في الخانة أولاً للتأكيد.")
+        else:
+            try:
+                conn.execute("DELETE FROM sale_items")
+                conn.execute("DELETE FROM sales")
+                conn.execute("DELETE FROM purchases")
+                conn.execute("DELETE FROM expenses")
+                conn.execute("DELETE FROM stock_moves")
+                conn.execute("DELETE FROM stock")
+                conn.execute("DELETE FROM audit")
+                if delete_products:
+                    conn.execute("DELETE FROM products")
+                    conn.execute("DELETE FROM customers")
+                audit_log_action(conn, me["id"], "تصفير بيانات النظام", "تصفير شامل" if delete_products else "تصفير العمليات فقط")
+                conn.commit()
+                st.success("✅ تم تصفير جميع البيانات بنجاح!")
+                st.rerun()
+            except Exception as e:
+                conn.rollback()
+                st.error(f"حدث خطأ أثناء التصفير: {e}")
+
+# ---------------- 11. تغيير كلمة المرور ----------------
 elif choice == "🔑 تغيير كلمة المرور":
     st.header("🔑 تغيير كلمة المرور")
     with st.form("chg_pass"):
