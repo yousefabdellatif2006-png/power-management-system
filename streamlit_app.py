@@ -116,6 +116,13 @@ def audit_log_action(conn, user_id, action, details=""):
         (user_id, action, details, datetime.now().isoformat(timespec="seconds")),
     )
 
+def adjust_stock(conn, user_id, product_id, delta):
+    row = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (user_id, product_id)).fetchone()
+    if row:
+        conn.execute("UPDATE stock SET quantity=quantity+? WHERE user_id=? AND product_id=?", (delta, user_id, product_id))
+    else:
+        conn.execute("INSERT INTO stock(user_id,product_id,quantity) VALUES(?,?,?)", (user_id, product_id, max(0, delta)))
+
 def get_current_user():
     uid = st.session_state.get("user_id")
     if not uid:
@@ -169,7 +176,7 @@ with st.sidebar:
     ]
     if is_manager:
         pages.insert(4, "🚚 المشتريات")
-        pages.extend(["👥 الفريق", "🛡️ سجل التدقيق", "🗑️ التراجع عن عملية"])
+        pages.extend(["👥 الفريق", "🛡️ سجل التدقيق"])
     pages.append("🔑 تغيير كلمة المرور")
 
     choice = st.radio("القائمة الرئيسية", pages)
@@ -224,9 +231,9 @@ if choice == "📊 لوحة التحكم":
         FROM sales s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 8""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in recent]), use_container_width=True, hide_index=True)
 
-# ---------------- 2. المبيعات (منتج فردي أو عرض) ----------------
+# ---------------- 2. المبيعات (تسجيل + تعديل + حذف) ----------------
 elif choice == "🛒 المبيعات":
-    st.header("🛒 تسجيل وعرض المبيعات")
+    st.header("🛒 تسجيل وإدارة المبيعات")
     sale_mode = st.radio("نوع البيع", ["منتج فردي", "عرض / باكدج"], horizontal=True)
 
     if sale_mode == "منتج فردي":
@@ -281,7 +288,7 @@ elif choice == "🛒 المبيعات":
                                     "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,unit_cost) VALUES(?,?,?,?,?)",
                                     (sid, selected_item["product_id"], qty, unit_price, selected_item["cost"]),
                                 )
-                                conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (qty, me["id"], selected_item["product_id"]))
+                                adjust_stock(conn, me["id"], selected_item["product_id"], -qty)
                                 conn.execute(
                                     "INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
                                     (me["id"], selected_item["product_id"], "بيع", qty, invoice, me["id"], now),
@@ -298,7 +305,7 @@ elif choice == "🛒 المبيعات":
         active_offers = conn.execute("SELECT * FROM offers WHERE active=1 ORDER BY name").fetchall()
         with st.expander("🎁 تسجيل فاتورة بيع عرض / باكدج", expanded=True):
             if not active_offers:
-                st.warning("لا توجد عروض مفعّلة حالياً. يمكن للمدير إضافتها من صفحة (العروض والباقات).")
+                st.warning("لا توجد عروض مفعّلة حالياً.")
             else:
                 offer_map = {f"{o['name']} (السعر: {o['price']} ج.م)": dict(o) for o in active_offers}
                 sel_offer_label = st.selectbox("اختر العرض", list(offer_map.keys()))
@@ -368,7 +375,7 @@ elif choice == "🛒 المبيعات":
                                                 "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,unit_cost) VALUES(?,?,?,?,?)",
                                                 (sid, r["product_id"], deduct_qty, allocated_unit_price, r["cost"]),
                                             )
-                                            conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (deduct_qty, me["id"], r["product_id"]))
+                                            adjust_stock(conn, me["id"], r["product_id"], -deduct_qty)
                                             conn.execute(
                                                 "INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
                                                 (me["id"], r["product_id"], "بيع ضمن عرض", deduct_qty, f"{invoice} ({sel_offer['name']})", me["id"], now),
@@ -376,19 +383,89 @@ elif choice == "🛒 المبيعات":
 
                                         audit_log_action(conn, me["id"], "تسجيل بيع عرض", f"{invoice} - {sel_offer['name']} x{b_qty}")
                                         conn.commit()
-                                        st.success(f"تم تسجيل فاتورة العرض {invoice} وخصم مكوناتها من عهدتك بنجاح.")
+                                        st.success(f"تم تسجيل فاتورة العرض {invoice} وخصم مكوناتها بنجاح.")
                                         st.rerun()
                                 except Exception as e:
                                     conn.rollback()
                                     st.error(f"حدث خطأ أثناء الحفظ: {e}")
 
     st.subheader("سجل الفواتير")
-    rows = conn.execute("""SELECT s.invoice_no AS الفاتورة, u.name AS البائع, s.customer_name AS العميل,
+    rows = conn.execute("""SELECT s.id, s.invoice_no AS الفاتورة, u.name AS البائع, s.user_id, s.customer_name AS العميل,
         s.total AS الإجمالي, s.paid AS المدفوع, s.payment_method AS الدفع, s.notes AS ملاحظات, s.created_at AS التاريخ
         FROM sales s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC""").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
+    if rows:
+        df_s = pd.DataFrame([dict(r) for r in rows]).drop(columns=["id", "user_id"])
+        st.dataframe(df_s, use_container_width=True, hide_index=True)
 
-# ---------------- 3. العروض والباقات ----------------
+        # لوحة تعديل أو حذف فاتورة
+        editable_sales = [dict(r) for r in rows if is_manager or r["user_id"] == me["id"]]
+        if editable_sales:
+            with st.expander("✏️ تعديل أو 🗑️ حذف فاتورة بيع"):
+                s_map = {f"{r['الفاتورة']} | البائع: {r['البائع']} | {money(r['الإجمالي'])} | {r['التاريخ']}": r for r in editable_sales}
+                sel_s_lbl = st.selectbox("اختر الفاتورة", list(s_map.keys()))
+                s_obj = s_map[sel_s_lbl]
+                s_items = conn.execute("SELECT si.*, p.name FROM sale_items si JOIN products p ON p.id=si.product_id WHERE si.sale_id=?", (s_obj["id"],)).fetchall()
+
+                col_ed, col_del = st.columns([3, 1])
+                with col_ed:
+                    with st.form("edit_sale_form"):
+                        ec1, ec2, ec3 = st.columns(3)
+                        new_cust = ec1.text_input("اسم العميل", value=s_obj["العميل"] or "").strip()
+                        new_paid = ec2.number_input("المبلغ المدفوع", min_value=0.0, max_value=float(s_obj["الإجمالي"]), value=float(s_obj["المدفوع"]), step=5.0)
+                        methods = ["كاش", "إنستاباي", "فودافون كاش", "تحويل بنكي", "آجل"]
+                        m_idx = methods.index(s_obj["الدفع"]) if s_obj["الدفع"] in methods else 0
+                        new_method = ec3.selectbox("طريقة الدفع", methods, index=m_idx)
+
+                        # لو فاتورة منتج واحد، نسمح بتعديل الكمية والسعر مع ضبط المخزون تلقائياً
+                        single_item = dict(s_items[0]) if len(s_items) == 1 else None
+                        if single_item:
+                            sc1, sc2 = st.columns(2)
+                            curr_st = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (s_obj["user_id"], single_item["product_id"])).fetchone()
+                            max_q = int(single_item["quantity"]) + (int(curr_st["quantity"]) if curr_st else 0)
+                            new_qty = sc1.number_input(f"الكمية ({single_item['name']})", min_value=1, max_value=max(1, max_q), value=int(single_item["quantity"]), step=1)
+                            new_uprice = sc2.number_input("سعر القطعة", min_value=0.0, value=float(single_item["unit_price"]), step=5.0)
+                        new_notes = st.text_input("ملاحظات", value=s_obj["ملاحظات"] or "")
+
+                        if st.form_submit_button("💾 حفظ التعديلات", use_container_width=True):
+                            try:
+                                new_total = float(s_obj["الإجمالي"])
+                                if single_item:
+                                    diff_qty = int(new_qty) - int(single_item["quantity"])
+                                    adjust_stock(conn, s_obj["user_id"], single_item["product_id"], -diff_qty)
+                                    new_total = float(new_qty) * float(new_uprice)
+                                    conn.execute("UPDATE sale_items SET quantity=?, unit_price=? WHERE id=?", (new_qty, new_uprice, single_item["id"]))
+                                    if new_paid > new_total:
+                                        new_paid = new_total
+                                conn.execute("UPDATE sales SET customer_name=?, total=?, paid=?, payment_method=?, notes=? WHERE id=?",
+                                             (new_cust, new_total, new_paid, new_method, new_notes, s_obj["id"]))
+                                audit_log_action(conn, me["id"], "تعديل فاتورة بيع", s_obj["الفاتورة"])
+                                conn.commit()
+                                st.success("تم تعديل الفاتورة وتحديث المخزون والحسابات.")
+                                st.rerun()
+                            except Exception as e:
+                                conn.rollback()
+                                st.error(f"تعذر التعديل: {e}")
+
+                with col_del:
+                    st.write("**حذف الفاتورة نهائياً:**")
+                    st.caption("سيتم إرجاع الكميات لعهدة البائع تلقائياً.")
+                    if st.button("🗑️ حذف الفاتورة", type="primary", use_container_width=True, key="del_sale_btn"):
+                        try:
+                            now = datetime.now().isoformat(timespec="seconds")
+                            for it in s_items:
+                                adjust_stock(conn, s_obj["user_id"], it["product_id"], int(it["quantity"]))
+                                conn.execute("INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                                             (s_obj["user_id"], it["product_id"], "حذف / مرتجع فاتورة", it["quantity"], s_obj["الفاتورة"], me["id"], now))
+                            conn.execute("DELETE FROM sales WHERE id=?", (s_obj["id"],))
+                            audit_log_action(conn, me["id"], "حذف فاتورة بيع", s_obj["الفاتورة"])
+                            conn.commit()
+                            st.success("تم حذف الفاتورة وإرجاع البضاعة.")
+                            st.rerun()
+                        except Exception as e:
+                            conn.rollback()
+                            st.error(f"خطأ: {e}")
+
+# ---------------- 3. العروض والباقات (إنشاء + تعديل + حذف) ----------------
 elif choice == "🎁 العروض والباقات":
     st.header("🎁 العروض والباقات")
 
@@ -396,7 +473,7 @@ elif choice == "🎁 العروض والباقات":
         with st.expander("➕ إنشاء عرض / باكدج جديد", expanded=True):
             prods = conn.execute("SELECT id, name, cost, price FROM products ORDER BY name").fetchall()
             if not prods:
-                st.warning("أضف المنتجات أولاً من قائمة (المنتجات) لتتمكن من تكوين عروض.")
+                st.warning("أضف المنتجات أولاً من قائمة (المنتجات).")
             else:
                 prod_map = {f"{p['name']} (تكلفة: {p['cost']} | بيع: {p['price']})": dict(p) for p in prods}
                 selected_names = st.multiselect("اختر المنتجات الداخلة في العرض", list(prod_map.keys()))
@@ -455,7 +532,7 @@ elif choice == "🎁 العروض والباقات":
             o_cost = sum(float(it["cost"]) * int(it["quantity"]) for it in items)
             o_profit = float(o["price"]) - o_cost
 
-            c1, c2, c3, c4 = st.columns([3, 3, 2, 2])
+            c1, c2, c3, c4, c5 = st.columns([3, 3, 2, 1.5, 1.5])
             c1.write(f"**{o['name']}** {'🟢' if o['active'] else '🔴 موقوف'}\n\n{comp_str}")
             c2.write(f"سعر العرض: **{money(o['price'])}**\n\nالتكلفة: {money(o_cost)} | الربح: **{money(o_profit)}**")
             c3.write(o["notes"] or "-")
@@ -465,9 +542,36 @@ elif choice == "🎁 العروض والباقات":
                     audit_log_action(conn, me["id"], "تغيير حالة عرض", o["name"])
                     conn.commit()
                     st.rerun()
+                if c5.button("🗑️ حذف", key=f"off_del_{o['id']}"):
+                    conn.execute("DELETE FROM offers WHERE id=?", (o["id"],))
+                    audit_log_action(conn, me["id"], "حذف عرض", o["name"])
+                    conn.commit()
+                    st.rerun()
             st.divider()
 
-# ---------------- 4. المخزون والعهد ----------------
+        if is_manager:
+            with st.expander("✏️ تعديل سعر أو بيانات عرض"):
+                off_map = {o["name"]: dict(o) for o in offers_list}
+                sel_off_edit = st.selectbox("اختر العرض للتعديل", list(off_map.keys()))
+                o_obj = off_map[sel_off_edit]
+                with st.form("edit_offer_form"):
+                    ec1, ec2 = st.columns(2)
+                    new_oname = ec1.text_input("اسم العرض", value=o_obj["name"]).strip()
+                    new_oprice = ec2.number_input("سعر العرض (ج.م)", min_value=0.0, value=float(o_obj["price"]), step=10.0)
+                    new_onotes = st.text_input("ملاحظات", value=o_obj["notes"] or "").strip()
+                    if st.form_submit_button("💾 حفظ تعديل العرض", use_container_width=True):
+                        if new_oname and new_oprice > 0:
+                            try:
+                                conn.execute("UPDATE offers SET name=?, price=?, notes=? WHERE id=?", (new_oname, new_oprice, new_onotes, o_obj["id"]))
+                                audit_log_action(conn, me["id"], "تعديل عرض", new_oname)
+                                conn.commit()
+                                st.success("تم تعديل العرض.")
+                                st.rerun()
+                            except Exception:
+                                conn.rollback()
+                                st.error("اسم العرض مستخدم بالفعل.")
+
+# ---------------- 4. المخزون والعهد (تسليم + تعديل رصيد + سحب عهدة) ----------------
 elif choice == "📦 المخزون والعُهد":
     st.header("📦 المخزون وتوزيع العُهد")
     if is_manager:
@@ -490,12 +594,8 @@ elif choice == "📦 المخزون والعُهد":
                             st.error("الكمية غير كافية في مخزون Admin. سجّل المشتريات أولاً.")
                         else:
                             try:
-                                conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (qty, me["id"], pid))
-                                target = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (uid, pid)).fetchone()
-                                if target:
-                                    conn.execute("UPDATE stock SET quantity=quantity+? WHERE user_id=? AND product_id=?", (qty, uid, pid))
-                                else:
-                                    conn.execute("INSERT INTO stock(user_id,product_id,quantity) VALUES(?,?,?)", (uid, pid, qty))
+                                adjust_stock(conn, me["id"], pid, -qty)
+                                adjust_stock(conn, uid, pid, qty)
                                 now = datetime.now().isoformat(timespec="seconds")
                                 conn.execute("INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
                                              (me["id"], pid, "صرف عهدة لموظف", qty, note, me["id"], now))
@@ -510,12 +610,51 @@ elif choice == "📦 المخزون والعُهد":
                                 st.error(f"تعذر تسجيل العهدة: {e}")
 
     st.subheader("أرصدة المخزون الحالية لكل فرد")
-    rows = conn.execute("""SELECT u.name AS صاحب_العهدة, p.sku AS الكود, p.name AS المنتج, st.quantity AS الكمية
+    rows = conn.execute("""SELECT st.id, st.user_id, st.product_id, u.name AS صاحب_العهدة, u.role, p.sku AS الكود, p.name AS المنتج, st.quantity AS الكمية
         FROM stock st JOIN products p ON p.id=st.product_id JOIN users u ON u.id=st.user_id
         ORDER BY u.name, p.name""").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
+    if rows:
+        df_st = pd.DataFrame([dict(r) for r in rows]).drop(columns=["id", "user_id", "product_id", "role"])
+        st.dataframe(df_st, use_container_width=True, hide_index=True)
 
-# ---------------- 5. المشتريات (مدير فقط) ----------------
+        if is_manager:
+            with st.expander("✏️ تعديل رصيد عهدة أو 🗑️ إرجاع عهدة للمخزن الرئيسي"):
+                st_map = {f"{r['صاحب_العهدة']} - {r['المنتج']} (الرصيد: {r['الكمية']})": dict(r) for r in rows}
+                sel_st_lbl = st.selectbox("اختر السجل", list(st_map.keys()))
+                st_obj = st_map[sel_st_lbl]
+
+                c_ed, c_ret = st.columns([2, 1])
+                with c_ed:
+                    with st.form("edit_stock_form"):
+                        new_q = st.number_input("الكمية الصحيحة (جرد فعلي)", min_value=0, value=int(st_obj["الكمية"]), step=1)
+                        reason = st.text_input("سبب التعديل", value="تسوية جرد")
+                        if st.form_submit_button("💾 تحديث الرصيد", use_container_width=True):
+                            diff = int(new_q) - int(st_obj["الكمية"])
+                            conn.execute("UPDATE stock SET quantity=? WHERE id=?", (new_q, st_obj["id"]))
+                            conn.execute("INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                                         (st_obj["user_id"], st_obj["product_id"], "تسوية رصيد", diff, reason, me["id"], datetime.now().isoformat(timespec="seconds")))
+                            audit_log_action(conn, me["id"], "تعديل رصيد مخزون", f"{st_obj['صاحب_العهدة']} - {st_obj['المنتج']} -> {new_q}")
+                            conn.commit()
+                            st.success("تم تعديل الرصيد.")
+                            st.rerun()
+
+                with c_ret:
+                    if st_obj["role"] == "employee" and int(st_obj["الكمية"]) > 0:
+                        st.write("**سحب العهدة بالكامل:**")
+                        st.caption("يرجع الكمية من الموظف إلى مخزون Admin.")
+                        if st.button("↩️ إرجاع للمخزن الرئيسي", use_container_width=True):
+                            q_back = int(st_obj["الكمية"])
+                            conn.execute("UPDATE stock SET quantity=0 WHERE id=?", (st_obj["id"],))
+                            adjust_stock(conn, me["id"], st_obj["product_id"], q_back)
+                            now = datetime.now().isoformat(timespec="seconds")
+                            conn.execute("INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                                         (st_obj["user_id"], st_obj["product_id"], "مرتجع عهدة للمدير", q_back, "", me["id"], now))
+                            audit_log_action(conn, me["id"], "سحب عهدة", f"{st_obj['صاحب_العهدة']} - {st_obj['المنتج']} ({q_back})")
+                            conn.commit()
+                            st.success("تم إرجاع العهدة لمخزون Admin.")
+                            st.rerun()
+
+# ---------------- 5. المشتريات (تسجيل + تعديل + حذف) ----------------
 elif choice == "🚚 المشتريات" and is_manager:
     st.header("🚚 المشتريات وإضافة البضاعة للمخزن الرئيسي")
     prods = conn.execute("SELECT id, name, cost FROM products ORDER BY name").fetchall()
@@ -541,10 +680,7 @@ elif choice == "🚚 المشتريات" and is_manager:
                             pid = p_obj["id"]
                             total = qty * unit_cost
                             row = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (me["id"], pid)).fetchone()
-                            if row:
-                                conn.execute("UPDATE stock SET quantity=quantity+? WHERE user_id=? AND product_id=?", (qty, me["id"], pid))
-                            else:
-                                conn.execute("INSERT INTO stock(user_id,product_id,quantity) VALUES(?,?,?)", (me["id"], pid, qty))
+                            adjust_stock(conn, me["id"], pid, qty)
 
                             current_qty = int(row["quantity"]) if row else 0
                             old_cost = float(p_obj["cost"])
@@ -564,12 +700,55 @@ elif choice == "🚚 المشتريات" and is_manager:
                             conn.rollback()
                             st.error(f"تعذر تسجيل الشراء: {e}")
 
-    rows = conn.execute("""SELECT pu.supplier AS المورد, p.name AS المنتج, pu.quantity AS الكمية,
+    rows = conn.execute("""SELECT pu.id, pu.product_id, pu.created_by, pu.supplier AS المورد, p.name AS المنتج, pu.quantity AS الكمية,
         pu.unit_cost AS تكلفة_القطعة, pu.total AS الإجمالي, u.name AS بواسطة, pu.notes AS ملاحظات, pu.created_at AS التاريخ
         FROM purchases pu JOIN products p ON p.id=pu.product_id JOIN users u ON u.id=pu.created_by ORDER BY pu.id DESC""").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
+    if rows:
+        st.dataframe(pd.DataFrame([dict(r) for r in rows]).drop(columns=["id", "product_id", "created_by"]), use_container_width=True, hide_index=True)
 
-# ---------------- 6. المنتجات ----------------
+        with st.expander("✏️ تعديل أو 🗑️ حذف فاتورة شراء"):
+            pu_map = {f"{r['المنتج']} (×{r['الكمية']}) | المورد: {r['المورد']} | {money(r['الإجمالي'])} | {r['التاريخ']}": dict(r) for r in rows}
+            sel_pu_lbl = st.selectbox("اختر فاتورة الشراء", list(pu_map.keys()))
+            pu_obj = pu_map[sel_pu_lbl]
+
+            col_ep, col_dp = st.columns([3, 1])
+            with col_ep:
+                with st.form("edit_purchase_form"):
+                    ec1, ec2, ec3 = st.columns(3)
+                    new_sup = ec1.text_input("المورد", value=pu_obj["المورد"]).strip()
+                    new_pqty = ec2.number_input("الكمية", min_value=1, value=int(pu_obj["الكمية"]), step=1)
+                    new_pcost = ec3.number_input("تكلفة القطعة", min_value=0.0, value=float(pu_obj["تكلفة_القطعة"]), step=5.0)
+                    new_pnotes = st.text_input("ملاحظات", value=pu_obj["ملاحظات"] or "")
+                    if st.form_submit_button("💾 حفظ التعديل", use_container_width=True):
+                        diff_q = int(new_pqty) - int(pu_obj["الكمية"])
+                        curr_st = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (pu_obj["created_by"], pu_obj["product_id"])).fetchone()
+                        if diff_q < 0 and (not curr_st or curr_st["quantity"] + diff_q < 0):
+                            st.error("لا يمكن تقليل الكمية لأن جزءاً منها تم بيعه أو تسليمه كعهدة.")
+                        else:
+                            adjust_stock(conn, pu_obj["created_by"], pu_obj["product_id"], diff_q)
+                            new_ptotal = float(new_pqty) * float(new_pcost)
+                            conn.execute("UPDATE purchases SET supplier=?, quantity=?, unit_cost=?, total=?, notes=? WHERE id=?",
+                                         (new_sup, new_pqty, new_pcost, new_ptotal, new_pnotes, pu_obj["id"]))
+                            audit_log_action(conn, me["id"], "تعديل فاتورة شراء", f"{pu_obj['المنتج']} ({new_sup})")
+                            conn.commit()
+                            st.success("تم تعديل فاتورة الشراء والمخزون.")
+                            st.rerun()
+
+            with col_dp:
+                st.write("**حذف الشراء:**")
+                if st.button("🗑️ حذف الفاتورة", type="primary", use_container_width=True, key="del_pur_btn"):
+                    curr_st = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (pu_obj["created_by"], pu_obj["product_id"])).fetchone()
+                    if not curr_st or curr_st["quantity"] < pu_obj["الكمية"]:
+                        st.error("لا يمكن الحذف لأن جزءاً من البضاعة خرج من المخزن.")
+                    else:
+                        adjust_stock(conn, pu_obj["created_by"], pu_obj["product_id"], -int(pu_obj["الكمية"]))
+                        conn.execute("DELETE FROM purchases WHERE id=?", (pu_obj["id"],))
+                        audit_log_action(conn, me["id"], "حذف فاتورة شراء", f"{pu_obj['المنتج']} x{pu_obj['الكمية']}")
+                        conn.commit()
+                        st.success("تم حذف فاتورة الشراء وخصم الكمية.")
+                        st.rerun()
+
+# ---------------- 6. المنتجات (إضافة + تعديل + حذف) ----------------
 elif choice == "🏷️ المنتجات":
     st.header("🏷️ قائمة المنتجات")
     if is_manager:
@@ -597,10 +776,55 @@ elif choice == "🏷️ المنتجات":
                             conn.rollback()
                             st.error("تعذر إضافة المنتج؛ تأكد أن كود المنتج غير مكرر.")
 
-    items = conn.execute("SELECT sku AS الكود, name AS اسم_المنتج, category AS التصنيف, cost AS التكلفة, price AS سعر_البيع FROM products ORDER BY name").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in items]), use_container_width=True, hide_index=True)
+    items = conn.execute("SELECT id, sku AS الكود, name AS اسم_المنتج, category AS التصنيف, cost AS التكلفة, price AS سعر_البيع FROM products ORDER BY name").fetchall()
+    if items:
+        st.dataframe(pd.DataFrame([dict(r) for r in items]).drop(columns=["id"]), use_container_width=True, hide_index=True)
 
-# ---------------- 7. المصروفات ----------------
+        if is_manager:
+            with st.expander("✏️ تعديل أو 🗑️ حذف منتج"):
+                pr_map = {f"{r['اسم_المنتج']} ({r['الكود'] or 'بدون كود'})": dict(r) for r in items}
+                sel_pr_lbl = st.selectbox("اختر المنتج", list(pr_map.keys()))
+                pr_obj = pr_map[sel_pr_lbl]
+
+                col_epr, col_dpr = st.columns([3, 1])
+                with col_epr:
+                    with st.form("edit_product_form"):
+                        ec1, ec2, ec3 = st.columns(3)
+                        new_sku = ec1.text_input("الكود SKU", value=pr_obj["الكود"] or "").strip() or None
+                        new_pname = ec2.text_input("اسم المنتج", value=pr_obj["اسم_المنتج"]).strip()
+                        new_cat = ec3.text_input("التصنيف", value=pr_obj["التصنيف"] or "إكسسوارات").strip()
+                        ec4, ec5 = st.columns(2)
+                        new_cost = ec4.number_input("التكلفة", min_value=0.0, value=float(pr_obj["التكلفة"]), step=5.0)
+                        new_price = ec5.number_input("سعر البيع", min_value=0.0, value=float(pr_obj["سعر_البيع"]), step=5.0)
+                        if st.form_submit_button("💾 حفظ تعديل المنتج", use_container_width=True):
+                            if not new_pname:
+                                st.error("اسم المنتج مطلوب.")
+                            else:
+                                try:
+                                    conn.execute("UPDATE products SET sku=?, name=?, category=?, cost=?, price=? WHERE id=?",
+                                                 (new_sku, new_pname, new_cat, new_cost, new_price, pr_obj["id"]))
+                                    audit_log_action(conn, me["id"], "تعديل منتج", new_pname)
+                                    conn.commit()
+                                    st.success("تم تحديث بيانات المنتج.")
+                                    st.rerun()
+                                except Exception:
+                                    conn.rollback()
+                                    st.error("تعذر التعديل؛ تأكد أن الكود غير مكرر.")
+
+                with col_dpr:
+                    st.write("**حذف المنتج:**")
+                    if st.button("🗑️ حذف المنتج", type="primary", use_container_width=True, key="del_prod_btn"):
+                        try:
+                            conn.execute("DELETE FROM products WHERE id=?", (pr_obj["id"],))
+                            audit_log_action(conn, me["id"], "حذف منتج", pr_obj["اسم_المنتج"])
+                            conn.commit()
+                            st.success("تم حذف المنتج.")
+                            st.rerun()
+                        except Exception:
+                            conn.rollback()
+                            st.error("لا يمكن حذف المنتج لارتباطه بفواتير أو مخزون مسجل.")
+
+# ---------------- 7. المصروفات (تسجيل + تعديل + حذف) ----------------
 elif choice == "💸 المصروفات":
     st.header("💸 المصروفات")
     with st.expander("➕ تسجيل مصروف جديد", expanded=True):
@@ -621,10 +845,46 @@ elif choice == "💸 المصروفات":
                     st.success("تم تسجيل المصروف.")
                     st.rerun()
 
-    rows = conn.execute("""SELECT e.title AS البند, e.amount AS المبلغ, e.category AS التصنيف,
+    rows = conn.execute("""SELECT e.id, e.user_id, e.title AS البند, e.amount AS المبلغ, e.category AS التصنيف,
         u.name AS الموظف, e.notes AS ملاحظات, e.created_at AS التاريخ
         FROM expenses e JOIN users u ON u.id=e.user_id ORDER BY e.id DESC""").fetchall()
-    st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
+    if rows:
+        st.dataframe(pd.DataFrame([dict(r) for r in rows]).drop(columns=["id", "user_id"]), use_container_width=True, hide_index=True)
+
+        editable_exp = [dict(r) for r in rows if is_manager or r["user_id"] == me["id"]]
+        if editable_exp:
+            with st.expander("✏️ تعديل أو 🗑️ حذف مصروف"):
+                ex_map = {f"{r['البند']} | {money(r['المبلغ'])} | {r['الموظف']} | {r['التاريخ']}": r for r in editable_exp}
+                sel_ex_lbl = st.selectbox("اختر المصروف", list(ex_map.keys()))
+                ex_obj = ex_map[sel_ex_lbl]
+
+                col_eex, col_dex = st.columns([3, 1])
+                with col_eex:
+                    with st.form("edit_exp_form"):
+                        ec1, ec2, ec3 = st.columns(3)
+                        new_etitle = ec1.text_input("بند المصروف", value=ex_obj["البند"]).strip()
+                        new_eamt = ec2.number_input("المبلغ", min_value=0.1, value=float(ex_obj["المبلغ"]), step=10.0)
+                        cats = ["عام", "شحن وتوصيل", "مواصلات", "تسويق", "تشغيل", "أخرى"]
+                        c_idx = cats.index(ex_obj["التصنيف"]) if ex_obj["التصنيف"] in cats else 0
+                        new_ecat = ec3.selectbox("التصنيف", cats, index=c_idx)
+                        new_enotes = st.text_input("ملاحظات", value=ex_obj["ملاحظات"] or "")
+                        if st.form_submit_button("💾 حفظ تعديل المصروف", use_container_width=True):
+                            if new_etitle:
+                                conn.execute("UPDATE expenses SET title=?, amount=?, category=?, notes=? WHERE id=?",
+                                             (new_etitle, new_eamt, new_ecat, new_enotes, ex_obj["id"]))
+                                audit_log_action(conn, me["id"], "تعديل مصروف", new_etitle)
+                                conn.commit()
+                                st.success("تم تعديل المصروف.")
+                                st.rerun()
+
+                with col_dex:
+                    st.write("**حذف المصروف:**")
+                    if st.button("🗑️ حذف المصروف", type="primary", use_container_width=True, key="del_exp_btn"):
+                        conn.execute("DELETE FROM expenses WHERE id=?", (ex_obj["id"],))
+                        audit_log_action(conn, me["id"], "حذف مصروف", ex_obj["البند"])
+                        conn.commit()
+                        st.success("تم حذف المصروف.")
+                        st.rerun()
 
 # ---------------- 8. التقارير ----------------
 elif choice == "📈 التقارير":
@@ -681,108 +941,7 @@ elif choice == "🛡️ سجل التدقيق" and is_manager:
     rows = conn.execute("SELECT a.created_at AS التوقيت, u.name AS المستخدم, a.action AS العملية, a.details AS التفاصيل FROM audit a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 200").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 11. التراجع عن عملية خاطئة (بديل آمن للتصفير العام) ----------------
-elif choice == "🗑️ التراجع عن عملية" and is_manager:
-    st.header("🗑️ التراجع عن عملية مسجلة بالخطأ")
-    st.info("اختر نوع العملية اللي اتسجلت غلط واحذفها لوحدها؛ السيستم هيرجع الكميات للمخزون تلقائياً من غير ما يأثر على باقي بيانات الموقع.")
-
-    undo_type = st.selectbox("اختر نوع العملية المراد إلغاؤها", [
-        "1. إلغاء فاتورة بيع (وإرجاع البضاعة لعهدة البائع)",
-        "2. إلغاء فاتورة شراء (وخصم البضاعة من مخزون Admin)",
-        "3. حذف بند مصروف مسجل بالخطأ",
-        "4. حذف منتج غير مستخدم",
-    ])
-
-    if undo_type.startswith("1."):
-        sales_list = conn.execute("""SELECT s.id, s.invoice_no, u.name AS seller, s.user_id, s.total, s.notes, s.created_at
-            FROM sales s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 50""").fetchall()
-        if not sales_list:
-            st.warning("لا توجد فواتير مبيعات حالياً.")
-        else:
-            s_map = {f"{r['invoice_no']} | البائع: {r['seller']} | {money(r['total'])} | {r['created_at']}": dict(r) for r in sales_list}
-            sel_s = st.selectbox("اختر الفاتورة المراد إلغاؤها", list(s_map.keys()))
-            s_obj = s_map[sel_s]
-            if st.button("🗑️ إلغاء هذه الفاتورة وإرجاع الكمية للمخزون", type="primary"):
-                try:
-                    items = conn.execute("SELECT product_id, quantity FROM sale_items WHERE sale_id=?", (s_obj["id"],)).fetchall()
-                    now = datetime.now().isoformat(timespec="seconds")
-                    for it in items:
-                        row_st = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (s_obj["user_id"], it["product_id"])).fetchone()
-                        if row_st:
-                            conn.execute("UPDATE stock SET quantity=quantity+? WHERE user_id=? AND product_id=?", (it["quantity"], s_obj["user_id"], it["product_id"]))
-                        else:
-                            conn.execute("INSERT INTO stock(user_id,product_id,quantity) VALUES(?,?,?)", (s_obj["user_id"], it["product_id"], it["quantity"]))
-                        conn.execute("INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
-                                     (s_obj["user_id"], it["product_id"], "مرتجع / إلغاء فاتورة", it["quantity"], s_obj["invoice_no"], me["id"], now))
-                    conn.execute("DELETE FROM sales WHERE id=?", (s_obj["id"],))
-                    audit_log_action(conn, me["id"], "إلغاء فاتورة بيع", s_obj["invoice_no"])
-                    conn.commit()
-                    st.success(f"تم إلغاء الفاتورة {s_obj['invoice_no']} وإرجاع البضاعة لعهدة {s_obj['seller']} بنجاح.")
-                    st.rerun()
-                except Exception as e:
-                    conn.rollback()
-                    st.error(f"تعذر إلغاء الفاتورة: {e}")
-
-    elif undo_type.startswith("2."):
-        pur_list = conn.execute("""SELECT pu.id, pu.supplier, p.name AS prod_name, pu.product_id, pu.quantity, pu.total, pu.created_by, pu.created_at
-            FROM purchases pu JOIN products p ON p.id=pu.product_id ORDER BY pu.id DESC LIMIT 50""").fetchall()
-        if not pur_list:
-            st.warning("لا توجد فواتير مشتريات حالياً.")
-        else:
-            p_map = {f"{r['prod_name']} (×{r['quantity']}) | المورد: {r['supplier']} | {money(r['total'])} | {r['created_at']}": dict(r) for r in pur_list}
-            sel_p = st.selectbox("اختر فاتورة الشراء المراد إلغاؤها", list(p_map.keys()))
-            p_obj = p_map[sel_p]
-            if st.button("🗑️ إلغاء فاتورة الشراء وخصم الكمية من المخزن", type="primary"):
-                curr_st = conn.execute("SELECT quantity FROM stock WHERE user_id=? AND product_id=?", (p_obj["created_by"], p_obj["product_id"])).fetchone()
-                if not curr_st or curr_st["quantity"] < p_obj["quantity"]:
-                    st.error("لا يمكن إلغاء الشراء لأن جزءاً من هذه الكمية تم بيعه أو تسليمه كعهدة بالفعل.")
-                else:
-                    try:
-                        conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (p_obj["quantity"], p_obj["created_by"], p_obj["product_id"]))
-                        conn.execute("DELETE FROM purchases WHERE id=?", (p_obj["id"],))
-                        audit_log_action(conn, me["id"], "إلغاء فاتورة شراء", f"{p_obj['prod_name']} x{p_obj['quantity']}")
-                        conn.commit()
-                        st.success("تم إلغاء فاتورة الشراء وتعديل رصيد المخزن بنجاح.")
-                        st.rerun()
-                    except Exception as e:
-                        conn.rollback()
-                        st.error(f"تعذر الإلغاء: {e}")
-
-    elif undo_type.startswith("3."):
-        exp_list = conn.execute("""SELECT e.id, e.title, e.amount, u.name AS emp, e.created_at
-            FROM expenses e JOIN users u ON u.id=e.user_id ORDER BY e.id DESC LIMIT 50""").fetchall()
-        if not exp_list:
-            st.warning("لا توجد مصروفات مسجلة.")
-        else:
-            e_map = {f"{r['title']} | {money(r['amount'])} | بواسطة: {r['emp']} | {r['created_at']}": dict(r) for r in exp_list}
-            sel_e = st.selectbox("اختر المصروف المراد حذفه", list(e_map.keys()))
-            e_obj = e_map[sel_e]
-            if st.button("🗑️ حذف هذا المصروف", type="primary"):
-                conn.execute("DELETE FROM expenses WHERE id=?", (e_obj["id"],))
-                audit_log_action(conn, me["id"], "حذف مصروف", f"{e_obj['title']} ({e_obj['amount']})")
-                conn.commit()
-                st.success("تم حذف المصروف وتحديث صافي الربح.")
-                st.rerun()
-
-    elif undo_type.startswith("4."):
-        prods_del = conn.execute("SELECT id, name FROM products ORDER BY name").fetchall()
-        if not prods_del:
-            st.warning("لا توجد منتجات.")
-        else:
-            pr_map = {p["name"]: p["id"] for p in prods_del}
-            sel_pr = st.selectbox("اختر المنتج المراد حذفه", list(pr_map.keys()))
-            if st.button("🗑️ حذف المنتج", type="primary"):
-                try:
-                    conn.execute("DELETE FROM products WHERE id=?", (pr_map[sel_pr],))
-                    audit_log_action(conn, me["id"], "حذف منتج", sel_pr)
-                    conn.commit()
-                    st.success("تم حذف المنتج.")
-                    st.rerun()
-                except Exception:
-                    conn.rollback()
-                    st.error("لا يمكن حذف هذا المنتج لأنه مرتبط بفواتير مبيعات أو مشتريات سابقة.")
-
-# ---------------- 12. تغيير كلمة المرور ----------------
+# ---------------- 11. تغيير كلمة المرور ----------------
 elif choice == "🔑 تغيير كلمة المرور":
     st.header("🔑 تغيير كلمة المرور")
     with st.form("chg_pass"):
