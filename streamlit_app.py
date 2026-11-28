@@ -9,13 +9,11 @@ st.set_page_config(page_title="POWER Management System", page_icon="⚡", layout
 
 st.markdown("""
 <style>
-    /* ضبط اتجاه التطبيق بالكامل من اليمين لليسار */
     .stApp, [data-testid="stAppViewContainer"] {
         direction: rtl;
         text-align: right;
     }
 
-    /* تثبيت القائمة الجانبية في أقصى اليمين بعرض مناسب للكروت */
     section[data-testid="stSidebar"] {
         position: relative !important;
         right: 0 !important;
@@ -27,7 +25,6 @@ st.markdown("""
         width: 260px !important;
     }
 
-    /* جعل المحتوى الرئيسي ياخد باقي المساحة بالظبط من غير ما يدخل تحت القائمة */
     section[data-testid="stMain"], [data-testid="stMain"] {
         flex: 1 1 auto !important;
         min-width: 0 !important;
@@ -35,14 +32,12 @@ st.markdown("""
         margin: 0 !important;
     }
 
-    /* تقليل الهوامش الجانبية للمحتوى عشان الكروت تظهر كاملة */
     [data-testid="stMainBlockContainer"] {
         padding-right: 2rem !important;
         padding-left: 2rem !important;
         max-width: 100% !important;
     }
 
-    /* تكبير خطوط القائمة الجانبية بشكل متناسق */
     section[data-testid="stSidebar"] .stRadio label p {
         font-size: 18px !important;
         font-weight: 700 !important;
@@ -55,7 +50,6 @@ st.markdown("""
         font-size: 16px !important;
     }
 
-    /* ضبط الجداول والكروت */
     .stDataFrame, .stTable { direction: rtl; }
     [data-testid="stMetric"] {
         direction: rtl;
@@ -87,6 +81,8 @@ def init_db():
     schema = """
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, password_hash TEXT NOT NULL, active INTEGER DEFAULT 1);
     CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE, name TEXT NOT NULL, category TEXT DEFAULT 'إكسسوارات', cost REAL NOT NULL DEFAULT 0, price REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, price REAL NOT NULL DEFAULT 0, active INTEGER DEFAULT 1, notes TEXT, created_at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS offer_items(id INTEGER PRIMARY KEY, offer_id INTEGER NOT NULL REFERENCES offers(id) ON DELETE CASCADE, product_id INTEGER NOT NULL REFERENCES products(id), quantity INTEGER NOT NULL DEFAULT 1, UNIQUE(offer_id, product_id));
     CREATE TABLE IF NOT EXISTS stock(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), product_id INTEGER NOT NULL REFERENCES products(id), quantity INTEGER NOT NULL DEFAULT 0, UNIQUE(user_id,product_id));
     CREATE TABLE IF NOT EXISTS stock_moves(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), product_id INTEGER NOT NULL REFERENCES products(id), move_type TEXT NOT NULL, quantity INTEGER NOT NULL, note TEXT, created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, notes TEXT);
@@ -165,13 +161,14 @@ with st.sidebar:
     pages = [
         "📊 لوحة التحكم",
         "🛒 المبيعات",
+        "🎁 العروض والباقات",
         "📦 المخزون والعُهد",
         "🏷️ المنتجات",
         "💸 المصروفات",
         "📈 التقارير",
     ]
     if is_manager:
-        pages.insert(3, "🚚 المشتريات")
+        pages.insert(4, "🚚 المشتريات")
         pages.extend(["👥 الفريق", "🛡️ سجل التدقيق", "⚠️ تصفير البيانات"])
     pages.append("🔑 تغيير كلمة المرور")
 
@@ -227,72 +224,164 @@ if choice == "📊 لوحة التحكم":
         FROM sales s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC LIMIT 8""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in recent]), use_container_width=True, hide_index=True)
 
-# ---------------- 2. المبيعات ----------------
+# ---------------- 2. المبيعات (منتج فردي أو عرض) ----------------
 elif choice == "🛒 المبيعات":
     st.header("🛒 تسجيل وعرض المبيعات")
-    inventory = conn.execute("""SELECT st.product_id, st.quantity, p.name, p.price, p.cost
-        FROM stock st JOIN products p ON p.id=st.product_id
-        WHERE st.user_id=? AND st.quantity>0 ORDER BY p.name""", (me["id"],)).fetchall()
+    sale_mode = st.radio("نوع البيع", ["منتج فردي", "عرض / باكدج"], horizontal=True)
 
-    with st.expander("➕ تسجيل فاتورة بيع جديدة", expanded=True):
-        if not inventory:
-            st.warning("لا توجد منتجات متاحة في عهدتك الحالية. اطلب عهدة من المدير.")
-        else:
-            inv_map = {f"{r['name']} (متاح: {r['quantity']} | السعر: {r['price']} ج.م)": dict(r) for r in inventory}
-            selected_label = st.selectbox("اختر المنتج من عهدتك", list(inv_map.keys()))
-            selected_item = inv_map[selected_label]
+    if sale_mode == "منتج فردي":
+        inventory = conn.execute("""SELECT st.product_id, st.quantity, p.name, p.price, p.cost
+            FROM stock st JOIN products p ON p.id=st.product_id
+            WHERE st.user_id=? AND st.quantity>0 ORDER BY p.name""", (me["id"],)).fetchall()
 
-            with st.form("sale_form"):
-                c1, c2, c3 = st.columns(3)
-                qty = c1.number_input("الكمية", min_value=1, max_value=int(selected_item["quantity"]), value=1, step=1)
-                unit_price = c2.number_input("سعر البيع للقطعة", min_value=0.0, value=float(selected_item["price"]), step=5.0)
-                total_calc = qty * unit_price
-                paid = c3.number_input(f"المبلغ المدفوع (الإجمالي: {total_calc:,.2f})", min_value=0.0, value=float(total_calc), step=5.0)
+        with st.expander("➕ تسجيل فاتورة بيع منتج", expanded=True):
+            if not inventory:
+                st.warning("لا توجد منتجات متاحة في عهدتك الحالية. اطلب عهدة من المدير.")
+            else:
+                inv_map = {f"{r['name']} (متاح: {r['quantity']} | السعر: {r['price']} ج.م)": dict(r) for r in inventory}
+                selected_label = st.selectbox("اختر المنتج من عهدتك", list(inv_map.keys()))
+                selected_item = inv_map[selected_label]
 
-                c4, c5, c6 = st.columns(3)
-                cname = c4.text_input("اسم العميل (اختياري)").strip()
-                phone = c5.text_input("هاتف العميل (اختياري)").strip()
-                pay_method = c6.selectbox("طريقة الدفع", ["كاش", "إنستاباي", "فودافون كاش", "تحويل بنكي", "آجل"])
-                notes = st.text_input("ملاحظات")
+                with st.form("sale_form"):
+                    c1, c2, c3 = st.columns(3)
+                    qty = c1.number_input("الكمية", min_value=1, max_value=int(selected_item["quantity"]), value=1, step=1)
+                    unit_price = c2.number_input("سعر البيع للقطعة", min_value=0.0, value=float(selected_item["price"]), step=5.0)
+                    total_calc = qty * unit_price
+                    paid = c3.number_input(f"المبلغ المدفوع (الإجمالي: {total_calc:,.2f})", min_value=0.0, value=float(total_calc), step=5.0)
 
-                if st.form_submit_button("تأكيد وحفظ الفاتورة", use_container_width=True):
-                    try:
-                        if paid > total_calc:
-                            st.error("المبلغ المدفوع لا يمكن أن يكون أكبر من الإجمالي.")
-                        else:
-                            customer_id = None
-                            if cname:
-                                c = conn.execute("SELECT id FROM customers WHERE name=? AND COALESCE(phone,'')=COALESCE(?, '')", (cname, phone)).fetchone()
-                                if c:
-                                    customer_id = c["id"]
-                                else:
-                                    cur_c = conn.execute("INSERT INTO customers(name,phone) VALUES(?,?)", (cname, phone))
-                                    customer_id = cur_c.lastrowid
+                    c4, c5, c6 = st.columns(3)
+                    cname = c4.text_input("اسم العميل (اختياري)").strip()
+                    phone = c5.text_input("هاتف العميل (اختياري)").strip()
+                    pay_method = c6.selectbox("طريقة الدفع", ["كاش", "إنستاباي", "فودافون كاش", "تحويل بنكي", "آجل"])
+                    notes = st.text_input("ملاحظات")
 
-                            invoice = "PWR-" + datetime.now().strftime("%y%m%d%H%M%S%f")[:17]
-                            now = datetime.now().isoformat(timespec="seconds")
-                            cur_s = conn.execute(
-                                """INSERT INTO sales(invoice_no,user_id,customer_id,customer_name,total,paid,payment_method,notes,created_at)
-                                VALUES(?,?,?,?,?,?,?,?,?)""",
-                                (invoice, me["id"], customer_id, cname, total_calc, paid, pay_method, notes, now),
-                            )
-                            sid = cur_s.lastrowid
-                            conn.execute(
-                                "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,unit_cost) VALUES(?,?,?,?,?)",
-                                (sid, selected_item["product_id"], qty, unit_price, selected_item["cost"]),
-                            )
-                            conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (qty, me["id"], selected_item["product_id"]))
-                            conn.execute(
-                                "INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
-                                (me["id"], selected_item["product_id"], "بيع", qty, invoice, me["id"], now),
-                            )
-                            audit_log_action(conn, me["id"], "تسجيل بيع", f"{invoice} - {selected_item['name']} x{qty}")
-                            conn.commit()
-                            st.success(f"تم تسجيل الفاتورة {invoice} بنجاح.")
-                            st.rerun()
-                    except Exception as e:
-                        conn.rollback()
-                        st.error(f"حدث خطأ أثناء الحفظ: {e}")
+                    if st.form_submit_button("تأكيد وحفظ الفاتورة", use_container_width=True):
+                        try:
+                            if paid > total_calc:
+                                st.error("المبلغ المدفوع لا يمكن أن يكون أكبر من الإجمالي.")
+                            else:
+                                customer_id = None
+                                if cname:
+                                    c = conn.execute("SELECT id FROM customers WHERE name=? AND COALESCE(phone,'')=COALESCE(?, '')", (cname, phone)).fetchone()
+                                    if c:
+                                        customer_id = c["id"]
+                                    else:
+                                        cur_c = conn.execute("INSERT INTO customers(name,phone) VALUES(?,?)", (cname, phone))
+                                        customer_id = cur_c.lastrowid
+
+                                invoice = "PWR-" + datetime.now().strftime("%y%m%d%H%M%S%f")[:17]
+                                now = datetime.now().isoformat(timespec="seconds")
+                                cur_s = conn.execute(
+                                    """INSERT INTO sales(invoice_no,user_id,customer_id,customer_name,total,paid,payment_method,notes,created_at)
+                                    VALUES(?,?,?,?,?,?,?,?,?)""",
+                                    (invoice, me["id"], customer_id, cname, total_calc, paid, pay_method, notes, now),
+                                )
+                                sid = cur_s.lastrowid
+                                conn.execute(
+                                    "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,unit_cost) VALUES(?,?,?,?,?)",
+                                    (sid, selected_item["product_id"], qty, unit_price, selected_item["cost"]),
+                                )
+                                conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (qty, me["id"], selected_item["product_id"]))
+                                conn.execute(
+                                    "INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                                    (me["id"], selected_item["product_id"], "بيع", qty, invoice, me["id"], now),
+                                )
+                                audit_log_action(conn, me["id"], "تسجيل بيع", f"{invoice} - {selected_item['name']} x{qty}")
+                                conn.commit()
+                                st.success(f"تم تسجيل الفاتورة {invoice} بنجاح.")
+                                st.rerun()
+                        except Exception as e:
+                            conn.rollback()
+                            st.error(f"حدث خطأ أثناء الحفظ: {e}")
+
+    else:
+        active_offers = conn.execute("SELECT * FROM offers WHERE active=1 ORDER BY name").fetchall()
+        with st.expander("🎁 تسجيل فاتورة بيع عرض / باكدج", expanded=True):
+            if not active_offers:
+                st.warning("لا توجد عروض مفعّلة حالياً. يمكن للمدير إضافتها من صفحة (العروض والباقات).")
+            else:
+                offer_map = {f"{o['name']} (السعر: {o['price']} ج.م)": dict(o) for o in active_offers}
+                sel_offer_label = st.selectbox("اختر العرض", list(offer_map.keys()))
+                sel_offer = offer_map[sel_offer_label]
+
+                comp_rows = conn.execute("""SELECT oi.product_id, oi.quantity AS req_qty, p.name, p.cost, p.price,
+                    COALESCE((SELECT quantity FROM stock WHERE user_id=? AND product_id=oi.product_id), 0) AS my_stock
+                    FROM offer_items oi JOIN products p ON p.id=oi.product_id WHERE oi.offer_id=?""", (me["id"], sel_offer["id"])).fetchall()
+
+                if not comp_rows:
+                    st.error("هذا العرض لا يحتوي على منتجات.")
+                else:
+                    max_bundles = min(int(r["my_stock"] // r["req_qty"]) for r in comp_rows)
+                    comp_summary = " + ".join([f"{r['name']} (×{r['req_qty']} | متاح بعهدتك: {r['my_stock']})" for r in comp_rows])
+                    st.info(f"**مكونات العرض:** {comp_summary} — **أقصى كمية متاحة بعهدتك:** {max_bundles}")
+
+                    if max_bundles <= 0:
+                        st.error("عهدتك الحالية لا تكفي لتنفيذ هذا العرض.")
+                    else:
+                        with st.form("offer_sale_form"):
+                            c1, c2, c3 = st.columns(3)
+                            b_qty = c1.number_input("عدد الباكدجات", min_value=1, max_value=max_bundles, value=1, step=1)
+                            b_price = c2.number_input("سعر الباكدج الواحد", min_value=0.0, value=float(sel_offer["price"]), step=5.0)
+                            total_calc = b_qty * b_price
+                            paid = c3.number_input(f"المبلغ المدفوع (الإجمالي: {total_calc:,.2f})", min_value=0.0, value=float(total_calc), step=5.0)
+
+                            c4, c5, c6 = st.columns(3)
+                            cname = c4.text_input("اسم العميل (اختياري)").strip()
+                            phone = c5.text_input("هاتف العميل (اختياري)").strip()
+                            pay_method = c6.selectbox("طريقة الدفع", ["كاش", "إنستاباي", "فودافون كاش", "تحويل بنكي", "آجل"])
+                            notes = st.text_input("ملاحظات")
+
+                            if st.form_submit_button("تأكيد وحفظ فاتورة العرض", use_container_width=True):
+                                try:
+                                    if paid > total_calc:
+                                        st.error("المبلغ المدفوع لا يمكن أن يكون أكبر من الإجمالي.")
+                                    else:
+                                        customer_id = None
+                                        if cname:
+                                            c = conn.execute("SELECT id FROM customers WHERE name=? AND COALESCE(phone,'')=COALESCE(?, '')", (cname, phone)).fetchone()
+                                            if c:
+                                                customer_id = c["id"]
+                                            else:
+                                                cur_c = conn.execute("INSERT INTO customers(name,phone) VALUES(?,?)", (cname, phone))
+                                                customer_id = cur_c.lastrowid
+
+                                        invoice = "PWR-" + datetime.now().strftime("%y%m%d%H%M%S%f")[:17]
+                                        now = datetime.now().isoformat(timespec="seconds")
+                                        full_note = f"عرض: {sel_offer['name']} (×{b_qty})" + (f" - {notes}" if notes else "")
+                                        cur_s = conn.execute(
+                                            """INSERT INTO sales(invoice_no,user_id,customer_id,customer_name,total,paid,payment_method,notes,created_at)
+                                            VALUES(?,?,?,?,?,?,?,?,?)""",
+                                            (invoice, me["id"], customer_id, cname, total_calc, paid, pay_method, full_note, now),
+                                        )
+                                        sid = cur_s.lastrowid
+
+                                        # توزيع سعر العرض نسبياً على مكوناته لحساب إيراد وربح كل منتج بدقة
+                                        std_sum = sum(float(r["price"]) * int(r["req_qty"]) for r in comp_rows)
+                                        for r in comp_rows:
+                                            deduct_qty = int(r["req_qty"]) * int(b_qty)
+                                            if std_sum > 0:
+                                                ratio = (float(r["price"]) * int(r["req_qty"])) / std_sum
+                                                allocated_unit_price = (b_price * ratio) / int(r["req_qty"])
+                                            else:
+                                                allocated_unit_price = b_price / sum(int(x["req_qty"]) for x in comp_rows)
+
+                                            conn.execute(
+                                                "INSERT INTO sale_items(sale_id,product_id,quantity,unit_price,unit_cost) VALUES(?,?,?,?,?)",
+                                                (sid, r["product_id"], deduct_qty, allocated_unit_price, r["cost"]),
+                                            )
+                                            conn.execute("UPDATE stock SET quantity=quantity-? WHERE user_id=? AND product_id=?", (deduct_qty, me["id"], r["product_id"]))
+                                            conn.execute(
+                                                "INSERT INTO stock_moves(user_id,product_id,move_type,quantity,note,created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                                                (me["id"], r["product_id"], "بيع ضمن عرض", deduct_qty, f"{invoice} ({sel_offer['name']})", me["id"], now),
+                                            )
+
+                                        audit_log_action(conn, me["id"], "تسجيل بيع عرض", f"{invoice} - {sel_offer['name']} x{b_qty}")
+                                        conn.commit()
+                                        st.success(f"تم تسجيل فاتورة العرض {invoice} وخصم مكوناتها من عهدتك بنجاح.")
+                                        st.rerun()
+                                except Exception as e:
+                                    conn.rollback()
+                                    st.error(f"حدث خطأ أثناء الحفظ: {e}")
 
     st.subheader("سجل الفواتير")
     rows = conn.execute("""SELECT s.invoice_no AS الفاتورة, u.name AS البائع, s.customer_name AS العميل,
@@ -300,7 +389,86 @@ elif choice == "🛒 المبيعات":
         FROM sales s JOIN users u ON u.id=s.user_id ORDER BY s.id DESC""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 3. المخزون والعهد ----------------
+# ---------------- 3. العروض والباقات ----------------
+elif choice == "🎁 العروض والباقات":
+    st.header("🎁 العروض والباقات")
+
+    if is_manager:
+        with st.expander("➕ إنشاء عرض / باكدج جديد", expanded=True):
+            prods = conn.execute("SELECT id, name, cost, price FROM products ORDER BY name").fetchall()
+            if not prods:
+                st.warning("أضف المنتجات أولاً من قائمة (المنتجات) لتتمكن من تكوين عروض.")
+            else:
+                prod_map = {f"{p['name']} (تكلفة: {p['cost']} | بيع: {p['price']})": dict(p) for p in prods}
+                selected_names = st.multiselect("اختر المنتجات الداخلة في العرض", list(prod_map.keys()))
+
+                if selected_names:
+                    with st.form("create_offer_form"):
+                        c1, c2 = st.columns(2)
+                        offer_name = c1.text_input("اسم العرض (مثال: باكدج المحفظة والشنطة)").strip()
+                        offer_price = c2.number_input("سعر بيع العرض الإجمالي (ج.م)", min_value=0.0, value=0.0, step=10.0)
+                        offer_notes = st.text_input("وصف أو ملاحظات العرض (اختياري)").strip()
+
+                        st.markdown("**حدد كمية كل منتج داخل العرض الواحد:**")
+                        qty_inputs = {}
+                        total_cost_preview = 0.0
+                        total_orig_preview = 0.0
+                        cols = st.columns(min(3, len(selected_names)))
+                        for idx, label in enumerate(selected_names):
+                            p_item = prod_map[label]
+                            q = cols[idx % len(cols)].number_input(f"كمية ({p_item['name']})", min_value=1, value=1, step=1, key=f"oq_{p_item['id']}")
+                            qty_inputs[p_item["id"]] = q
+                            total_cost_preview += float(p_item["cost"]) * q
+                            total_orig_preview += float(p_item["price"]) * q
+
+                        st.caption(f"إجمالي تكلفة مكونات العرض: {money(total_cost_preview)} | إجمالي سعرهم الفردي: {money(total_orig_preview)}")
+
+                        if st.form_submit_button("حفظ وتفعيل العرض", use_container_width=True):
+                            if not offer_name or offer_price <= 0:
+                                st.error("اكتب اسم العرض وسعر بيع أكبر من صفر.")
+                            else:
+                                try:
+                                    now = datetime.now().isoformat(timespec="seconds")
+                                    cur_o = conn.execute(
+                                        "INSERT INTO offers(name, price, active, notes, created_at) VALUES(?,?,1,?,?)",
+                                        (offer_name, offer_price, offer_notes, now),
+                                    )
+                                    oid = cur_o.lastrowid
+                                    for pid, q in qty_inputs.items():
+                                        conn.execute("INSERT INTO offer_items(offer_id, product_id, quantity) VALUES(?,?,?)", (oid, pid, q))
+                                    audit_log_action(conn, me["id"], "إضافة عرض", f"{offer_name} ({offer_price} ج.م)")
+                                    conn.commit()
+                                    st.success("تم إنشاء العرض وتفعيله بنجاح.")
+                                    st.rerun()
+                                except Exception:
+                                    conn.rollback()
+                                    st.error("تعذر حفظ العرض؛ تأكد أن اسم العرض غير مكرر.")
+
+    st.subheader("العروض المتاحة")
+    offers_list = conn.execute("SELECT * FROM offers ORDER BY active DESC, id DESC").fetchall()
+    if not offers_list:
+        st.info("لا توجد عروض مسجلة حتى الآن.")
+    else:
+        for o in offers_list:
+            items = conn.execute("""SELECT p.name, p.cost, p.price, oi.quantity
+                FROM offer_items oi JOIN products p ON p.id=oi.product_id WHERE oi.offer_id=?""", (o["id"],)).fetchall()
+            comp_str = " + ".join([f"{it['name']} (×{it['quantity']})" for it in items])
+            o_cost = sum(float(it["cost"]) * int(it["quantity"]) for it in items)
+            o_profit = float(o["price"]) - o_cost
+
+            c1, c2, c3, c4 = st.columns([3, 3, 2, 2])
+            c1.write(f"**{o['name']}** {'🟢' if o['active'] else '🔴 موقوف'}\n\n{comp_str}")
+            c2.write(f"سعر العرض: **{money(o['price'])}**\n\nالتكلفة: {money(o_cost)} | الربح: **{money(o_profit)}**")
+            c3.write(o["notes"] or "-")
+            if is_manager:
+                if c4.button("تفعيل / إيقاف", key=f"off_tog_{o['id']}"):
+                    conn.execute("UPDATE offers SET active=? WHERE id=?", (0 if o["active"] else 1, o["id"]))
+                    audit_log_action(conn, me["id"], "تغيير حالة عرض", o["name"])
+                    conn.commit()
+                    st.rerun()
+            st.divider()
+
+# ---------------- 4. المخزون والعهد ----------------
 elif choice == "📦 المخزون والعُهد":
     st.header("📦 المخزون وتوزيع العُهد")
     if is_manager:
@@ -348,7 +516,7 @@ elif choice == "📦 المخزون والعُهد":
         ORDER BY u.name, p.name""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 4. المشتريات (مدير فقط) ----------------
+# ---------------- 5. المشتريات (مدير فقط) ----------------
 elif choice == "🚚 المشتريات" and is_manager:
     st.header("🚚 المشتريات وإضافة البضاعة للمخزن الرئيسي")
     prods = conn.execute("SELECT id, name, cost FROM products ORDER BY name").fetchall()
@@ -402,7 +570,7 @@ elif choice == "🚚 المشتريات" and is_manager:
         FROM purchases pu JOIN products p ON p.id=pu.product_id JOIN users u ON u.id=pu.created_by ORDER BY pu.id DESC""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 5. المنتجات ----------------
+# ---------------- 6. المنتجات ----------------
 elif choice == "🏷️ المنتجات":
     st.header("🏷️ قائمة المنتجات")
     if is_manager:
@@ -433,7 +601,7 @@ elif choice == "🏷️ المنتجات":
     items = conn.execute("SELECT sku AS الكود, name AS اسم_المنتج, category AS التصنيف, cost AS التكلفة, price AS سعر_البيع FROM products ORDER BY name").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in items]), use_container_width=True, hide_index=True)
 
-# ---------------- 6. المصروفات ----------------
+# ---------------- 7. المصروفات ----------------
 elif choice == "💸 المصروفات":
     st.header("💸 المصروفات")
     with st.expander("➕ تسجيل مصروف جديد", expanded=True):
@@ -459,9 +627,9 @@ elif choice == "💸 المصروفات":
         FROM expenses e JOIN users u ON u.id=e.user_id ORDER BY e.id DESC""").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 7. التقارير ----------------
+# ---------------- 8. التقارير ----------------
 elif choice == "📈 التقارير":
-    st.header("📈 تقارير ربحية المنتجات")
+    st.header("📈 تقارير ربحية المنتجات (شاملة المبيعات الفردية والعروض)")
     rows = conn.execute("""SELECT p.name AS المنتج, SUM(si.quantity) AS الكمية_المباعة,
         SUM(si.quantity*si.unit_price) AS الإيرادات, SUM(si.quantity*si.unit_cost) AS التكلفة,
         SUM(si.quantity*(si.unit_price-si.unit_cost)) AS مجمل_الربح
@@ -471,7 +639,7 @@ elif choice == "📈 التقارير":
     if not df.empty:
         st.bar_chart(df.set_index("المنتج")[["الإيرادات", "مجمل_الربح"]])
 
-# ---------------- 8. الفريق (مدير فقط) ----------------
+# ---------------- 9. الفريق (مدير فقط) ----------------
 elif choice == "👥 الفريق" and is_manager:
     st.header("👥 إدارة فريق العمل")
     with st.expander("➕ إضافة موظف جديد"):
@@ -508,18 +676,18 @@ elif choice == "👥 الفريق" and is_manager:
                 conn.commit()
                 st.rerun()
 
-# ---------------- 9. سجل التدقيق (مدير فقط) ----------------
+# ---------------- 10. سجل التدقيق (مدير فقط) ----------------
 elif choice == "🛡️ سجل التدقيق" and is_manager:
     st.header("🛡️ سجل حركات النظام (Audit Log)")
     rows = conn.execute("SELECT a.created_at AS التوقيت, u.name AS المستخدم, a.action AS العملية, a.details AS التفاصيل FROM audit a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 200").fetchall()
     st.dataframe(pd.DataFrame([dict(r) for r in rows]), use_container_width=True, hide_index=True)
 
-# ---------------- 10. تصفير البيانات (مدير فقط) ----------------
+# ---------------- 11. تصفير البيانات (مدير فقط) ----------------
 elif choice == "⚠️ تصفير البيانات" and is_manager:
     st.header("⚠️ تصفير بيانات النظام")
     st.warning("تنبيه: هذه العملية تمسح البيانات نهائياً ولا يمكن التراجع عنها.")
 
-    delete_products = st.checkbox("مسح المنتجات والعملاء أيضاً (تصفير شامل من الصفر)")
+    delete_products = st.checkbox("مسح المنتجات والعروض والعملاء أيضاً (تصفير شامل من الصفر)")
     confirm_text = st.text_input("للتأكيد، اكتب كلمة: تصفير")
 
     if st.button("🗑️ تنفيذ التصفير الآن", type="primary"):
@@ -535,6 +703,8 @@ elif choice == "⚠️ تصفير البيانات" and is_manager:
                 conn.execute("DELETE FROM stock")
                 conn.execute("DELETE FROM audit")
                 if delete_products:
+                    conn.execute("DELETE FROM offer_items")
+                    conn.execute("DELETE FROM offers")
                     conn.execute("DELETE FROM products")
                     conn.execute("DELETE FROM customers")
                 audit_log_action(conn, me["id"], "تصفير بيانات النظام", "تصفير شامل" if delete_products else "تصفير العمليات فقط")
@@ -545,7 +715,7 @@ elif choice == "⚠️ تصفير البيانات" and is_manager:
                 conn.rollback()
                 st.error(f"حدث خطأ أثناء التصفير: {e}")
 
-# ---------------- 11. تغيير كلمة المرور ----------------
+# ---------------- 12. تغيير كلمة المرور ----------------
 elif choice == "🔑 تغيير كلمة المرور":
     st.header("🔑 تغيير كلمة المرور")
     with st.form("chg_pass"):
