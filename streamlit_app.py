@@ -7,55 +7,52 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 st.set_page_config(page_title="POWER Management System", page_icon="⚡", layout="wide")
 
-# تنسيق RTL وضبط تداخل القائمة الجانبية مع المحتوى الرئيسي
 st.markdown("""
 <style>
-    .stApp { direction: rtl; text-align: right; }
+    /* ضبط اتجاه التطبيق بالكامل من اليمين لليسار */
+    .stApp, [data-testid="stAppViewContainer"] {
+        direction: rtl;
+        text-align: right;
+    }
 
-    /* تثبيت القائمة الجانبية في اليمين */
+    /* تثبيت القائمة الجانبية في أقصى اليمين بعرض مناسب للكروت */
     section[data-testid="stSidebar"] {
+        position: relative !important;
         right: 0 !important;
         left: auto !important;
         direction: rtl;
         text-align: right;
-        min-width: 310px !important;
-        max-width: 310px !important;
-        width: 310px !important;
+        min-width: 260px !important;
+        max-width: 260px !important;
+        width: 260px !important;
     }
 
-    /* إزاحة المحتوى الرئيسي لليسار بمقدار عرض القائمة الجانبية وهي مفتوحة */
-    section[data-testid="stSidebar"][aria-expanded="true"] ~ div[data-testid="stAppViewContainer"],
-    section[data-testid="stSidebar"][aria-expanded="true"] ~ section.main,
-    [data-testid="stAppViewContainer"] {
-        margin-right: 310px !important;
-        margin-left: 0 !important;
-        width: calc(100% - 310px) !important;
+    /* جعل المحتوى الرئيسي ياخد باقي المساحة بالظبط من غير ما يدخل تحت القائمة */
+    section[data-testid="stMain"], [data-testid="stMain"] {
+        flex: 1 1 auto !important;
+        min-width: 0 !important;
+        width: auto !important;
+        margin: 0 !important;
     }
 
-    /* إرجاع المحتوى لكامل الشاشة عند إغلاق القائمة الجانبية */
-    section[data-testid="stSidebar"][aria-expanded="false"] ~ div[data-testid="stAppViewContainer"],
-    section[data-testid="stSidebar"][aria-expanded="false"] ~ section.main {
-        margin-right: 0 !important;
-        width: 100% !important;
+    /* تقليل الهوامش الجانبية للمحتوى عشان الكروت تظهر كاملة */
+    [data-testid="stMainBlockContainer"] {
+        padding-right: 2rem !important;
+        padding-left: 2rem !important;
+        max-width: 100% !important;
     }
 
-    /* ضبط زرار فتح وإغلاق القائمة الجانبية */
-    [data-testid="stSidebarCollapseButton"], [data-testid="collapsedControl"] {
-        right: auto !important;
-        left: 1rem !important;
-    }
-
-    /* تكبير خطوط القائمة الجانبية */
+    /* تكبير خطوط القائمة الجانبية بشكل متناسق */
     section[data-testid="stSidebar"] .stRadio label p {
-        font-size: 20px !important;
+        font-size: 18px !important;
         font-weight: 700 !important;
-        padding: 6px 0 !important;
+        padding: 4px 0 !important;
     }
     section[data-testid="stSidebar"] h1 {
-        font-size: 26px !important;
+        font-size: 24px !important;
     }
     section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] button {
-        font-size: 18px !important;
+        font-size: 16px !important;
     }
 
     /* ضبط الجداول والكروت */
@@ -63,14 +60,6 @@ st.markdown("""
     [data-testid="stMetric"] {
         direction: rtl;
         text-align: right;
-    }
-
-    /* للموبايل والشاشات الصغيرة */
-    @media (max-width: 768px) {
-        [data-testid="stAppViewContainer"] {
-            margin-right: 0 !important;
-            width: 100% !important;
-        }
     }
 </style>
 """, unsafe_allow_html=True)
