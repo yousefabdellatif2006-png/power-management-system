@@ -7,16 +7,45 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 st.set_page_config(page_title="POWER Management System", page_icon="⚡", layout="wide")
 
-# تنسيق RTL وتكبير خط القائمة الجانبية والعناصر
+# تنسيق RTL وضبط تداخل القائمة الجانبية مع المحتوى الرئيسي
 st.markdown("""
 <style>
     .stApp { direction: rtl; text-align: right; }
+
+    /* تثبيت القائمة الجانبية في اليمين */
     section[data-testid="stSidebar"] {
+        right: 0 !important;
+        left: auto !important;
         direction: rtl;
         text-align: right;
-        min-width: 300px !important;
-        max-width: 340px !important;
+        min-width: 310px !important;
+        max-width: 310px !important;
+        width: 310px !important;
     }
+
+    /* إزاحة المحتوى الرئيسي لليسار بمقدار عرض القائمة الجانبية وهي مفتوحة */
+    section[data-testid="stSidebar"][aria-expanded="true"] ~ div[data-testid="stAppViewContainer"],
+    section[data-testid="stSidebar"][aria-expanded="true"] ~ section.main,
+    [data-testid="stAppViewContainer"] {
+        margin-right: 310px !important;
+        margin-left: 0 !important;
+        width: calc(100% - 310px) !important;
+    }
+
+    /* إرجاع المحتوى لكامل الشاشة عند إغلاق القائمة الجانبية */
+    section[data-testid="stSidebar"][aria-expanded="false"] ~ div[data-testid="stAppViewContainer"],
+    section[data-testid="stSidebar"][aria-expanded="false"] ~ section.main {
+        margin-right: 0 !important;
+        width: 100% !important;
+    }
+
+    /* ضبط زرار فتح وإغلاق القائمة الجانبية */
+    [data-testid="stSidebarCollapseButton"], [data-testid="collapsedControl"] {
+        right: auto !important;
+        left: 1rem !important;
+    }
+
+    /* تكبير خطوط القائمة الجانبية */
     section[data-testid="stSidebar"] .stRadio label p {
         font-size: 20px !important;
         font-weight: 700 !important;
@@ -28,7 +57,21 @@ st.markdown("""
     section[data-testid="stSidebar"] p, section[data-testid="stSidebar"] button {
         font-size: 18px !important;
     }
+
+    /* ضبط الجداول والكروت */
     .stDataFrame, .stTable { direction: rtl; }
+    [data-testid="stMetric"] {
+        direction: rtl;
+        text-align: right;
+    }
+
+    /* للموبايل والشاشات الصغيرة */
+    @media (max-width: 768px) {
+        [data-testid="stAppViewContainer"] {
+            margin-right: 0 !important;
+            width: 100% !important;
+        }
+    }
 </style>
 """, unsafe_allow_html=True)
 
